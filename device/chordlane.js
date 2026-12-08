@@ -3,8 +3,9 @@
 // License: MIT
 autowatch = 1;
 inlets = 1;
-outlets = 1;
+outlets = 2;          // 0: open the Chords window, 1: open the Keys window
 var IS_WIN = (jsarguments.length > 1 && jsarguments[1] == "win");
+var IS_KEYS = (jsarguments.length > 1 && jsarguments[1] == "keys");
 var DATA_FILE = "chordlane-data.json";
 mgraphics.init();
 mgraphics.relative_coords = 0;
@@ -65,6 +66,7 @@ function loadData(path) {
   var df = deviceFolder();
   var cands = path ? [path] : [df ? df + DATA_FILE : "", sharedPath(), DATA_FILE];
   for (var i = 0; i < cands.length && txt === null; i++) { if (!cands[i]) continue; tried.push(cands[i]); txt = readText(cands[i]); if (txt !== null) dataPath = (cands[i].indexOf("/") < 0 && lastResolved) ? lastResolved : cands[i]; }
+  if (txt === null && SONGS.length) return;   // keep the chart already shown if a reload fails mid-session
   if (txt === null) { STATUS = "chordlane-data.json not found"; SONGS = []; rebuild(); return; }
   var d;
   try { d = JSON.parse(txt); } catch (e) { STATUS = "JSON error: " + e; SONGS = []; rebuild(); return; }
@@ -167,7 +169,7 @@ function init() {
 
 var lastVal = -1, lastMs = 0, playing = 0, tempo = 120, lastRetry = 0;
 function bang() {
-  if (IS_WIN) {
+  if (IS_WIN || IS_KEYS) {
     try {
       var sz = patcher.wind.size;
       var r = box.rect;
@@ -176,6 +178,12 @@ function bang() {
         try { box.setboxattr("patching_rect", [0, 0, sz[0], sz[1]]); } catch (e2) {}
       }
     } catch (e0) {}
+  }
+  if (IS_KEYS) {
+    var rev = (SHARED && SHARED.keyRev) ? SHARED.keyRev : 0;
+    var r2 = box.rect, sk = rev + ":" + (r2[2] - r2[0]) + "x" + (r2[3] - r2[1]);
+    if (sk != lastDrawKey) { lastDrawKey = sk; mgraphics.redraw(); }
+    return;
   }
   if (!api) { try { api = new LiveAPI("live_set"); } catch (e) { api = null; } }
   if (!api || !api.id || api.id == 0) { api = null; return; }
@@ -264,8 +272,11 @@ function lineAt(p) {
 }
 
 function paint() {
+  if (IS_KEYS) { paintKeys(); return; }
   var W = box.rect[2] - box.rect[0], H = box.rect[3] - box.rect[1];
   var p = pos;
+  HIT = [];
+  var selKey = (SHARED && SHARED.selKey) ? String(SHARED.selKey) : "";
   rect(0, 0, W, H, 0.03, 0.03, 0.035);
   if (!LINES.length) { drawText("ChordLane: " + (STATUS || "no data"), 12, 28, 16, true, 1, 0.81, 0.23); drawText("Put chordlane-data.json next to ChordLane.amxd (see README).", 12, 54, 13, false, 0.7, 0.7, 0.7); return; }
   var la = lineAt(p);
@@ -330,6 +341,12 @@ function paint() {
         var c = sounding ? [0, 0, 0] : (past ? [0.38, 0.38, 0.40] : [0.96, 0.96, 0.96]);
         drawText(tx, sx + 5, y + lh / 2 + tfs * 0.36, tfs, true, c[0], c[1], c[2]);
         if (sg > 0) rect(sx, y + 6, 1, lh - 12, 0.3, 0.3, 0.3);
+        var hk = L.k + "," + b + "," + sg;
+        HIT.push([sx, y + 2, sw, lh - 4, segs[sg][1], hk]);
+        if (hk == selKey) {
+          mgraphics.set_source_rgba(0.25, 0.8, 1, 1); mgraphics.set_line_width(3);
+          mgraphics.rectangle(sx + 1.5, y + 3.5, sw - 3, lh - 7); mgraphics.stroke();
+        }
       }
       if (inBar) rect(x + 1, y + lh - 6, (BW - 3) * Math.min(1, (p - bs) / len), 4, 0.25, 0.8, 1);
       if (len != 4) drawText(len + "/4", x + BW - 30, y + 13, 11, false, 0.75, 0.75, 0.75);
@@ -364,6 +381,17 @@ function onclick(x, y, but) {
     return;
   }
   dragging = false;
+  if (IS_KEYS) return;
+  // a chord cell: show that chord on the keyboard in the Keys window
+  for (var i = HIT.length - 1; i >= 0; i--) {
+    var h = HIT[i];
+    if (x >= h[0] && x < h[0] + h[2] && y >= h[1] && y < h[1] + h[3]) {
+      if (SHARED) { SHARED.keyChord = h[4]; SHARED.selKey = h[5]; SHARED.keyRev = (SHARED.keyRev || 0) + 1; }
+      mgraphics.redraw();
+      outlet(1, "open");
+      return;
+    }
+  }
   if (!IS_WIN) outlet(0, "open");
 }
 function ondrag(x, y, but) {
@@ -380,4 +408,142 @@ function onwheel(x, y, dx, dy) {
 
 // the Chords window drives itself (no external metro needed)
 var drv = null;
-if (IS_WIN) { drv = new Task(bang, this); drv.interval = 25; drv.repeat(); }
+if (IS_WIN || IS_KEYS) { drv = new Task(bang, this); drv.interval = IS_KEYS ? 50 : 25; drv.repeat(); }
+
+// ---------- Keys window: the clicked chord on a two-octave keyboard ----------
+var HIT = [];
+var NAT = [0, 2, 4, 5, 7, 9, 11];            // C D E F G A B
+var LET = "CDEFGAB";
+var SHARP_N = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
+var FLAT_N  = ["C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B"];
+function parseNote(l, a) { var i = LET.indexOf(l); return { li: i, pc: (NAT[i] + (a == "#" ? 1 : a == "b" ? -1 : 0) + 12) % 12 }; }
+function parseChord(name) {
+  var s = acc(name).replace(/\s/g, "");
+  var m = s.match(/^([A-G])([#b]?)(.*)$/);
+  if (!m) return null;
+  var R = parseNote(m[1], m[2]), rest = m[3], bass = null;
+  var sl = rest.match(/\/([A-G])([#b]?)$/);
+  if (sl) { bass = parseNote(sl[1], sl[2]); bass.name = sl[1] + (sl[2] == "#" ? "♯" : sl[2] == "b" ? "♭" : ""); rest = rest.substring(0, rest.length - sl[0].length); }
+  rest = rest.replace(/[()\[\],]/g, "");
+  var third = [4, 3], fifth = [7, 5], e = {};   // e[degree] = semitones
+  function def(d, v) { if (e[d] === undefined) e[d] = v; }
+  var T = [
+    [/^(maj|Maj|M|Δ)13/, function () { e[7] = 11; def(9, 14); e[13] = 21; }],
+    [/^(maj|Maj|M|Δ)9/,  function () { e[7] = 11; def(9, 14); }],
+    [/^(maj7|Maj7|M7|Δ7|Δ|maj|Maj)/, function () { e[7] = 11; }],
+    [/^(b5|-5)/, function () { fifth = [6, 5]; }],
+    [/^(#5|\+5)/, function () { fifth = [8, 5]; }],
+    [/^(b9|-9)/, function () { def(7, 10); e[9] = 13; }],
+    [/^(#9|\+9)/, function () { def(7, 10); e[9] = 15; }],
+    [/^(#11|\+11)/, function () { e[11] = 18; }],
+    [/^(b13|-13)/, function () { e[13] = 20; }],
+    [/^(dim7|°7|o7)/, function () { third = [3, 3]; fifth = [6, 5]; e[7] = 9; }],
+    [/^(dim|°|o)/, function () { third = [3, 3]; fifth = [6, 5]; }],
+    [/^(ø7|ø)/, function () { third = [3, 3]; fifth = [6, 5]; e[7] = 10; }],
+    [/^(min|m)/, function () { third = [3, 3]; }],
+    [/^(aug|\+)/, function () { fifth = [8, 5]; }],
+    [/^sus2/, function () { third = [2, 2]; }],
+    [/^sus4?/, function () { third = [5, 4]; }],
+    [/^add(9|2)/, function () { e[9] = 14; }],
+    [/^add(11|4)/, function () { e[11] = 17; }],
+    [/^(69|6\/9)/, function () { e[6] = 9; e[9] = 14; }],
+    [/^13/, function () { def(7, 10); def(9, 14); e[13] = 21; }],
+    [/^11/, function () { def(7, 10); def(9, 14); e[11] = 17; }],
+    [/^9/, function () { def(7, 10); e[9] = 14; }],
+    [/^7/, function () { def(7, 10); }],
+    [/^6/, function () { e[6] = 9; }],
+    [/^5/, function () { third = null; }]
+  ];
+  var i = 0, guard = 0;
+  while (i < rest.length && guard++ < 50) {
+    var r = rest.substring(i), hit = false;
+    if (i == 0 && r.charAt(0) == "-" && !/^-\d/.test(r)) { third = [3, 3]; i++; continue; }
+    for (var t = 0; t < T.length; t++) {
+      var mm = r.match(T[t][0]);
+      if (mm && mm[0].length) { T[t][1](); i += mm[0].length; hit = true; break; }
+    }
+    if (!hit) i++;
+  }
+  var tones = [[0, 1]];
+  if (third) tones.push([third[0], third[1]]);
+  tones.push([fifth[0], fifth[1]]);
+  var ds = [6, 7, 9, 11, 13];
+  for (var k = 0; k < ds.length; k++) if (e[ds[k]] !== undefined) tones.push([e[ds[k]], ds[k]]);
+  return { root: R, tones: tones, bass: bass };
+}
+function spell(R, semi, deg) {
+  var li = (R.li + deg - 1) % 7, pc = (R.pc + semi) % 12;
+  var d = ((pc - NAT[li]) % 12 + 12) % 12; if (d > 6) d -= 12;
+  if (d == 0) return LET.charAt(li);
+  if (d == 1) return LET.charAt(li) + "♯";
+  if (d == -1) return LET.charAt(li) + "♭";
+  return d < 0 ? FLAT_N[pc] : SHARP_N[pc];
+}
+function voicing(C) {
+  // returns [{k: key 0..24, role: "root"|"tone"|"bass", name}] on a C..C two-octave keyboard
+  var out = [], used = {};
+  var start = C.root.pc;
+  if (C.bass && C.bass.pc != C.root.pc) {
+    out.push({ k: C.bass.pc, role: "bass", name: C.bass.name }); used[C.bass.pc] = 1;
+    while (start <= C.bass.pc) start += 12;
+  }
+  var tones = C.tones.slice().sort(function (a, b) { return a[0] - b[0]; });
+  for (var i = 0; i < tones.length; i++) {
+    var k = start + tones[i][0];
+    while (k > 24) k -= 12;
+    var guard = 0;
+    while (used[k] && guard++ < 3) k = (k + 12 <= 24) ? k + 12 : k - 12;
+    if (used[k] || k < 0) continue;
+    used[k] = 1;
+    out.push({ k: k, role: tones[i][0] == 0 ? "root" : "tone", name: spell(C.root, tones[i][0], tones[i][1]) });
+  }
+  return out;
+}
+function paintKeys() {
+  var W = box.rect[2] - box.rect[0], H = box.rect[3] - box.rect[1];
+  rect(0, 0, W, H, 0.03, 0.03, 0.035);
+  var name = (SHARED && SHARED.keyChord) ? String(SHARED.keyChord) : "";
+  if (!name) { drawText("Click a chord in ChordLane to show it here.", 14, 32, 15, false, 0.7, 0.7, 0.7); return; }
+  var C = parseChord(name);
+  var top = Math.max(40, H * 0.26);
+  var nfs = Math.min(top * 0.72, fitSize(acc(name), W * 0.45, top * 0.72));
+  drawText(acc(name), 14, top * 0.5 + nfs * 0.36, nfs, true, 1, 0.81, 0.23);
+  if (!C) { drawText("(chord not recognised)", 14, top + 30, 14, false, 0.7, 0.7, 0.7); return; }
+  var V = voicing(C), lit = {};
+  for (var i = 0; i < V.length; i++) lit[V[i].k] = V[i];
+  // note names, low to high
+  var srt = V.slice().sort(function (a, b) { return a.k - b.k; }), nm = [];
+  for (var j = 0; j < srt.length; j++) nm.push(srt[j].name);
+  var ntx = nm.join("  ");
+  var tfs = Math.min(top * 0.38, fitSize(ntx, W * 0.5 - 24, top * 0.38));
+  font(tfs, false); var tw = textW(ntx);
+  drawText(ntx, W - 14 - tw, top * 0.5 + tfs * 0.36, tfs, false, 0.85, 0.85, 0.88);
+  // keyboard: C .. C (25 keys, 15 white)
+  var x0 = 12, y0 = top + 6, kw = W - 24, kh = H - y0 - 12;
+  var ww = kw / 15, bw = ww * 0.6, bh = kh * 0.62;
+  var WIDX = [0, -1, 1, -1, 2, 3, -1, 4, -1, 5, -1, 6], BLK = [1, 3, 6, 8, 10];
+  function col(v) { return v.role == "root" ? [1, 0.55, 0.12] : v.role == "bass" ? [0.25, 0.8, 1] : [1, 0.81, 0.23]; }
+  for (var k = 0; k <= 24; k++) {
+    var pc = k % 12; if (WIDX[pc] < 0) continue;
+    var wx = x0 + (Math.floor(k / 12) * 7 + WIDX[pc]) * ww;
+    var v = lit[k], c = v ? col(v) : [0.94, 0.94, 0.92];
+    rect(wx + 1, y0, ww - 2, kh, c[0], c[1], c[2]);
+    if (v) {
+      var lf = Math.min(ww * 0.42, kh * 0.14);
+      font(lf, true); var lw = textW(v.name);
+      drawText(v.name, wx + ww / 2 - lw / 2, y0 + kh - lf * 0.7, lf, true, 0, 0, 0);
+    }
+  }
+  for (var k2 = 0; k2 < 24; k2++) {
+    var pc2 = k2 % 12; if (BLK.indexOf(pc2) < 0) continue;
+    var lw0 = Math.floor(k2 / 12) * 7 + WIDX[pc2 - 1];
+    var bx = x0 + (lw0 + 1) * ww - bw / 2;
+    var v2 = lit[k2], c2 = v2 ? col(v2) : [0.08, 0.08, 0.09];
+    rect(bx, y0, bw, bh, c2[0], c2[1], c2[2]);
+    if (v2) {
+      var lf2 = Math.min(bw * 0.5, bh * 0.16);
+      font(lf2, true); var lw2 = textW(v2.name);
+      drawText(v2.name, bx + bw / 2 - lw2 / 2, y0 + bh - lf2 * 0.6, lf2, true, 0, 0, 0);
+    }
+  }
+}
