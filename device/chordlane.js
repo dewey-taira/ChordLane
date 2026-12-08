@@ -32,10 +32,13 @@ function utf8decode(bytes) {
   }
   return out;
 }
+var lastResolved = "";
 function readText(path) {
+  lastResolved = "";
   var f;
   try { f = new File(path, "read"); } catch (e) { return null; }
   if (!f || !f.isopen) return null;
+  try { if (f.foldername && f.filename) lastResolved = String(f.foldername).replace(/\/$/, "") + "/" + f.filename; } catch (er) {}
   var bytes = [];
   while (f.position < f.eof) {
     var chunk = f.readbytes(Math.min(4096, f.eof - f.position));
@@ -54,14 +57,19 @@ function deviceFolder() {
   return "";
 }
 var dataPath = "";
+// the device view and the Chords window share the path found by whichever instance can resolve it
+var SHARED = null; try { SHARED = new Global("chordlane_shared"); } catch (eg) { SHARED = null; }
+function sharedPath() { try { return (SHARED && SHARED.dataPath) ? String(SHARED.dataPath) : ""; } catch (e) { return ""; } }
 function loadData(path) {
   var txt = null, tried = [];
-  var cands = path ? [path] : [deviceFolder() + DATA_FILE, DATA_FILE];
-  for (var i = 0; i < cands.length && txt === null; i++) { if (!cands[i]) continue; tried.push(cands[i]); txt = readText(cands[i]); if (txt !== null) dataPath = cands[i]; }
+  var df = deviceFolder();
+  var cands = path ? [path] : [df ? df + DATA_FILE : "", sharedPath(), DATA_FILE];
+  for (var i = 0; i < cands.length && txt === null; i++) { if (!cands[i]) continue; tried.push(cands[i]); txt = readText(cands[i]); if (txt !== null) dataPath = (cands[i].indexOf("/") < 0 && lastResolved) ? lastResolved : cands[i]; }
   if (txt === null) { STATUS = "chordlane-data.json not found"; SONGS = []; rebuild(); return; }
   var d;
   try { d = JSON.parse(txt); } catch (e) { STATUS = "JSON error: " + e; SONGS = []; rebuild(); return; }
   STATUS = "";
+  if (SHARED && dataPath && dataPath.indexOf("/") >= 0) { try { SHARED.dataPath = dataPath; } catch (es) {} }
   SONGS = [];
   var songs = d.songs || [];
   for (var si = 0; si < songs.length; si++) {
@@ -157,7 +165,7 @@ function init() {
   loadData("");
 }
 
-var lastVal = -1, lastMs = 0, playing = 0, tempo = 120;
+var lastVal = -1, lastMs = 0, playing = 0, tempo = 120, lastRetry = 0;
 function bang() {
   if (IS_WIN) {
     try {
@@ -171,7 +179,8 @@ function bang() {
   }
   if (!api) { try { api = new LiveAPI("live_set"); } catch (e) { api = null; } }
   if (!api || !api.id || api.id == 0) { api = null; return; }
-  if (!SONGS.length && !STATUS) loadData("");
+  var now0 = new Date().getTime();
+  if (!SONGS.length && (!STATUS || now0 - lastRetry > 1000)) { lastRetry = now0; loadData(""); }
   var t = api.get("current_song_time");
   var now = new Date().getTime();
   if (t && t.length) {
@@ -179,7 +188,7 @@ function bang() {
     if (v != lastVal) { lastVal = v; lastMs = now; }
   }
   var pl = api.get("is_playing"); var wasPlaying = playing; playing = (pl && pl.length) ? Number(pl[0]) : 0;
-  if (playing && !wasPlaying) { manualActive = false; loadData(dataPath); }
+  if (playing && !wasPlaying) { manualActive = false; loadData(dataPath || ""); }
   var tp = api.get("tempo"); if (tp && tp.length) tempo = Number(tp[0]);
   // Live updates song time in steps; extrapolate between updates while playing
   pos = lastVal + (playing ? Math.min((now - lastMs) / 1000 * tempo / 60, 0.5) : 0);
