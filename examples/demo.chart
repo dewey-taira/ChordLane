@@ -1,0 +1,29 @@
+# ChordLane demo chart — two short songs.
+# Put locators named "Song One" and "Song Two" at the first downbeat of each song.
+
+song: Song One
+bpm: 120
+
+[Intro] x2
+Am | F | C | G
+
+[Verse]
+Am | Am | F | F
+C | G | Am | E7
+
+[Chorus] x2
+F | G | Em Am | Dm G
+F | G | C | 2/4: E7
+
+song: Song Two
+bpm: 96
+
+[Intro]
+Dm7 | G7 | CM7 | %
+
+[A] x2
+Dm7 | G7 | CM7 | A7
+Dm7 | G7 | Em7 A7@3 | Dm7 G7@4
+
+[Outro]
+CM7 | % | % | %
